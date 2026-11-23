@@ -1,0 +1,44 @@
+{
+  "name": "magpie-colab-cli-plugin",
+  "version": "0.1.0",
+  "description": "Magpie tools for isolated Colab CLI accounts, compute-unit monitoring and failover",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "src/",
+    "assets/",
+    "examples/",
+    "docs/",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs",
+    "check": "node --check index.mjs && node --check src/config.mjs && node --check src/colab.mjs && node --check src/router.mjs"
+  },
+  "keywords": [
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "colab",
+    "failover",
+    "multi-account"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "name": "Colab CLI Accounts",
+    "summary": {
+      "en": "Isolated Colab CLI accounts, compute-unit monitoring, cooldown and task failover.",
+      "zh": "隔离 Colab CLI 账号，汇聚计算单元余量，支持冷却与任务故障切换。"
+    },
+    "maxConcurrency": 1
+  }
+}
