@@ -1,5 +1,188 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# magpie-colab-cli-plugin
+# Colab CLI accounts for Magpie
 
-Created in [T3 Code](https://t3.codes).
+[简体中文](README.zh-CN.md)
+
+A Magpie community plugin that monitors multiple isolated Google Colab CLI profiles and routes work to a healthy account. It reports **Compute Units (CU)** per account, skips exhausted profiles, applies cooldowns after quota/authentication/service failures, and keeps a bounded event log.
+
+The plugin exposes **compute tools**, plus a `colab-cli` account provider for quota reporting. Colab is not a language-model API: the provider deliberately advertises no chat models. Routing follows the configured account order and stays with the last successful account.
+
+Execution is disabled by default. The plugin only executes code on **existing named sessions**; it has no runtime creation, GPU allocation, deployment or Git push command.
+
+## Requirements
+
+- Node.js 22+ for development/tests; Magpie runs the plugin in its own Bun host.
+- Magpie with v1 plugin factories, JSON Schema tools and `auth.usage`. Verified locally with **Magpie 0.1.4685**, November 23, 2026.
+- For real use, Google's [`colab` CLI](https://github.com/googlecolab/google-colab-cli), with `--auth adc`, `--config`, `usage` and `exec --session`. It was **not installed or run against Google during development**. The adapter targets the upstream source pinned in [research](docs/RESEARCH.md).
+- Operator-created, separate ADC sign-ins for each profile. The plugin never opens or parses credential files; the official CLI authenticates its own requests when an operator subsequently uses it.
+
+There are no npm dependencies or installation scripts. No credentials are required to install the plugin, run the mock tests or inspect cached status.
+
+## Local installation
+
+From this repository:
+
+```sh
+npm test
+npm run check
+magpie plugin add "$PWD"
+magpie plugin options "$PWD" "$(cat examples/options.json)"
+magpie plugin list --json
+```
+
+Before setting options, edit the **nonsecret** example to give every profile a writable absolute home directory. `/srv/magpie-colab/accounts/...` is an example, not a directory the installation creates. You may use private subdirectories of your own home. Existing profile directories must belong to the current user and have mode `0700`; profiles must not overlap or use symlinked directory components.
+
+Keep the local source directory in place. Magpie supports a local package directory, and the entry imports the accompanying `src/` files. The installed tool names are:
+
+- `magpie-colab-cli-plugin_status`
+- `magpie-colab-cli-plugin_execute`
+
+These names were confirmed with the real Magpie loader. The prefix follows the package name.
+
+## Prepare accounts explicitly
+
+Google's current OAuth implementation uses one OS-keyring service/username for all CLI invocations. Changing `HOME` alone does **not** isolate that keyring. This plugin always passes `--auth adc`, sets an explicit per-profile `GOOGLE_APPLICATION_CREDENTIALS` path, and removes the inherited environment apart from `PATH`. During execution, `CLOUDSDK_CONFIG` points to `.config/gcloud-runtime`, while the explicit ADC remains under `.config/gcloud`. These paths must differ: Google Auth special-cases the SDK-default ADC path and can fall back to machine credentials when it is missing. With a distinct explicit path, missing ADC fails before fallback discovery.
+
+An operator can prepare an individual profile outside this plugin. The following example is **manual setup**, opens Google's sign-in flow, and must be repeated with a different directory and Google account:
+
+```sh
+profile_home=/srv/magpie-colab/accounts/research-a
+install -d -m 700 "$profile_home" "$profile_home/.config" "$profile_home/.config/gcloud"
+env -i PATH="$PATH" HOME="$profile_home" \
+  XDG_CONFIG_HOME="$profile_home/.config" \
+  CLOUDSDK_CONFIG="$profile_home/.config/gcloud" \
+  gcloud auth application-default login \
+  --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
+```
+
+Do not paste Google tokens into Magpie or put them in plugin options. The operator is responsible for signing each profile into the intended distinct Google account. The plugin does not read credentials to confirm Google identities.
+
+For each configured profile, register its **nonsecret ID**:
+
+```sh
+magpie plugin login colab-cli
+# Enter research-a when prompted.
+magpie plugin login colab-cli
+# Enter research-b when prompted.
+magpie quota colab-cli --json
+```
+
+The host's OAuth hook is used only to store multiple profile references. It returns the profile ID with empty access/refresh fields; it does not implement or initiate Google OAuth. Google sign-in remains with `gcloud`/Colab. Magpie's subscription account discovery must be enabled for quota cards; `MAGPIE_NO_ACCOUNTS=1` also hides plugin subscription quotas.
+
+## Inspect CU and account health
+
+With a Magpie gateway serving the plugin:
+
+```sh
+magpie tool magpie-colab-cli-plugin_status --json
+magpie tool magpie-colab-cli-plugin_status --refresh true --json
+```
+
+Cached status performs no subprocess or network calls. Refresh runs only `colab ... usage`, with bounded parallelism, and respects existing cooldowns. `auth.usage` also refreshes an individual profile on demand. There is no permanent background polling loop.
+
+The adapter parses Google's actual human-readable output:
+
+```text
+Current balance: 25.00 compute units
+Usage rate: 1.00/hr
+Active assignments: 1
+```
+
+Status includes each profile's balance, consumption rate, active assignments, check time, availability, stale flag, failure category, cooldown expiry, successful executions and failures. It also includes:
+
+- `currentAccount`: last successful profile.
+- `totalKnownComputeUnits`: last known CU sum, including stale or cooling profiles. It is not a guaranteed usable balance.
+- `availableComputeUnits`: fresh balances of healthy profiles that exceed the reserve.
+- `unknownAccounts`: profiles with no balance observation.
+- `events`: the latest 100 selection, attempt, cooldown and recovery events, with sequence numbers.
+
+Unknown quota is never replaced with a fictional balance or entitlement. CU is a remaining credit balance, not a percentage or a known total allowance. Magpie may fill its generic `used`/`remaining` defaults; use `windows[].balance`, `unit: "CU"` and `display` for this service.
+
+## Execute and fail over
+
+An operator must first prepare an existing session with the **same local session name in each participating profile**, and explicitly set `allowExecution: true` in plugin options after approving runtime use. Session provisioning is intentionally outside the plugin. Reload/restart the gateway after changing options if it has not reloaded the plugin.
+
+Example tool arguments:
+
+```json
+{
+  "session": "prepared-session",
+  "code": "print(sum(range(10)))",
+  "replaySafe": true
+}
+```
+
+Or through a running Magpie gateway:
+
+```sh
+magpie tool magpie-colab-cli-plugin_execute \
+  --session prepared-session \
+  --code 'print(sum(range(10)))' \
+  --replaySafe true --json
+```
+
+Routing behavior:
+
+1. Query fresh-enough CU readings; skip profiles with unknown quota, CU at/below `minComputeUnits`, or an active cooldown.
+2. Try the last successful profile first, then the next configured profiles, wrapping around. On the first call, begin at the first profile.
+3. After quota/429, authentication or transient service errors, cool the profile and try the next healthy one **only if `replaySafe: true`**. Each profile is attempted at most once per request.
+4. After cooldown expiry, a successful CU probe makes the profile healthy again. Forced refresh does not bypass the rest period. A recovered profile does not preempt the sticky current account.
+5. Return the chosen profile, attempts and stdout; if all profiles are unavailable, return an `error`, attempted profiles and the status snapshot.
+
+Preflight failure before code dispatch can switch accounts without replay permission. After dispatch, a failed process or timeout cannot prove that remote execution never started. `replaySafe` defaults to `false`; it must only be set for idempotent code that can safely run again. Python/program errors stop the request and do not mark the account as quota-exhausted. Ordinary CLI failures are surfaced through Magpie's tool-error handling.
+
+Failover executes the submitted code afresh on another profile's prepared runtime. It does not migrate memory, notebook state, files, GPUs or checkpoints, and does not guarantee exactly-once execution. Code is sent through stdin, never through a local code-file argument or a shell. Successful stdout is returned as requested; avoid printing sensitive remote data.
+
+## Options
+
+See [examples/options.json](examples/options.json). Unknown fields are rejected, including credentials.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `accounts` | `[]` | Up to 32 ordered `{id, home}` profiles; IDs are unique lowercase names |
+| `colabExecutable` | `colab` | Executable resolved through `PATH`, or an absolute executable path |
+| `allowExecution` | `false` | Operator permission to execute on existing runtimes |
+| `minComputeUnits` | `0` | Only route when the observed balance is strictly greater |
+| `pollIntervalMs` | `30000` | Demand-driven usage cache TTL; `0` disables caching |
+| `probeTimeoutMs` | `8000` | Deadline per usage subprocess, at most 45000 |
+| `executionTimeoutMs` | `30000` | Deadline per execution subprocess, at most 45000 |
+| `pollConcurrency` | `4` | Parallel usage queries, from 1 to 8 |
+| `cooldownMs` | `30000` | Service/unknown usage failure rest period |
+| `quotaCooldownMs` | `300000` | Exhausted CU/rate-limit rest period |
+| `authCooldownMs` | `900000` | Authentication failure rest period |
+| `maxCooldownMs` | `86400000` | Maximum rest including `Retry-After`; must cover all base cooldowns |
+
+All durations are integer milliseconds. Each hook call gets an overall 50-second budget, beneath Magpie's documented one-minute hook deadline. Execution is serialized within the plugin process; probes are deduplicated per profile. Cooldowns, sticky selection and events live in memory in a single plugin-host process. Restarting the host resets them; separate CLI/host processes do not coordinate state.
+
+Zero paid CU is intentionally ineligible, including accounts that might still have access to a free CPU runtime. The CLI's two-decimal display is the adapter's measurement precision.
+
+Tools operate over the configured account group. Magpie's language-model routing groups and per-model account allowlists do not scope these compute-tool calls. On shared gateways, use tool access controls or a separate gateway/configuration for each permitted group.
+
+## Verify without Google credentials
+
+```sh
+npm test
+npm run check
+npm run test:coverage
+npm pack --dry-run
+# Optional: requires Magpie and allows downloading its Bun host.
+npm run test:magpie
+```
+
+Unit and subprocess tests use mocks or a fake CLI; no Google service, credential file or runtime is accessed. Scenarios cover CU aggregation, polling concurrency/cache, zero/negative/unknown balances, quota/auth/transient failover, rest/recovery, sticky selection, replay permission, cancellations, timeouts, output caps, process isolation and stale-probe races.
+
+The optional host smoke creates and removes a temporary `HOME` and config, installs this local package there, registers two synthetic profiles, and verifies both quota rows using only the fake CLI. It does not modify your normal Magpie installation data. The script invokes the host's ordinary quota loader against an otherwise empty temporary home; all account data there was generated by the test.
+
+See [design and compatibility evidence](docs/RESEARCH.md), [validation](docs/VALIDATION.md) and [community submission checklist](docs/SUBMISSION.md).
+
+## Git and contribution status
+
+Development uses `feat/colab-cli-multi-account` with an initial repository commit and subsequent atomic commits. The repo-local development identity is `Magpie Plugin Developer <magpie-plugin-dev@example.invalid>`; replace it before future personal commits:
+
+```sh
+git config --local user.name "Your Name"
+git config --local user.email "you@example.com"
+```
+
+No remote push, community submission or package publication has been performed. MIT licensed; review the submission checklist before publication.
