@@ -166,7 +166,7 @@ export class AccountRouter {
         state.successes += 1;
         state.revision += 1;
         state.checkedAt = null;
-        this.record(previous && previous !== account.id ? "failover" : "selected", account.id, { previous });
+        this.record(attempts.length > 1 || (previous && previous !== account.id) ? "failover" : "selected", account.id, { previous });
         return { accountId: account.id, session: job.session, attempts, ...result };
       } catch (error) {
         if (signal?.aborted || error.kind === "aborted") throw new ColabError("aborted");
