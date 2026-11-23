@@ -65,7 +65,7 @@ export function accountEnvironment(account, parent = process.env) {
     XDG_CONFIG_HOME: join(account.home, ".config"),
     XDG_CACHE_HOME: join(account.home, ".cache"),
     XDG_DATA_HOME: join(account.home, ".local", "share"),
-    CLOUDSDK_CONFIG: join(account.home, ".config", "gcloud"),
+    CLOUDSDK_CONFIG: join(account.home, ".config", "gcloud-runtime"),
     GOOGLE_APPLICATION_CREDENTIALS: join(account.home, ".config", "gcloud", "application_default_credentials.json"),
     LANG: "C.UTF-8",
     LC_ALL: "C.UTF-8",
@@ -100,7 +100,7 @@ export async function prepareProfile(account) {
   if (overlaps(await realpath(account.home), await realpath(homedir()))) {
     throw new ColabError("local");
   }
-  for (const suffix of [".config", ".config/gcloud", ".config/colab-cli", ".cache", ".local", ".local/share"]) {
+  for (const suffix of [".config", ".config/gcloud", ".config/gcloud-runtime", ".config/colab-cli", ".cache", ".local", ".local/share"]) {
     await ensurePrivateDirectory(join(account.home, suffix));
   }
 }
