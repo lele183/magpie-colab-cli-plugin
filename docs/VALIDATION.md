@@ -56,7 +56,11 @@ Real installed Windows Magpie successfully:
 
 The smoke's test root contains spaces. `magpie data` confirms its files/cache are beneath that temporary root (for example, `<temporary root>\.config\magpie` and `<temporary root>\.cache\magpie`); plugin host data belongs only to this test configuration. The gateway is stopped and temporary data is removed in `finally`.
 
-`npm pack --dry-run --json` selects **14 files**, including the Windows ACL helper, and excludes tests, development scripts and account data.
+The Windows fixes are committed as **`4007a39`**. The fixture retains its original Git mode **`100755`**; only its necessary path/guard changes are committed. Repo-local `core.filemode=false` prevents Windows permission reporting from creating unrelated worktree changes. Post-commit `npm test` passes all 83 tests.
+
+After adding the installation/acceptance guide, `npm pack --dry-run --json` selects **15 files**, including that guide and the Windows ACL helper, and excludes tests, development scripts and account data. The documented targeted failover test passes; all seven shell examples in the guide pass a syntax-only check.
+
+Follow-up public-source research confirms Google's current Colab CLI README supports Linux/macOS only. Windows host/mock acceptance does not establish native Windows live-Colab support. See [installation, discovery and multi-account acceptance](INSTALL-AND-ACCEPTANCE.zh-CN.md) for the supported-platform boundary and user-operated steps.
 
 ## Meaning and limits
 

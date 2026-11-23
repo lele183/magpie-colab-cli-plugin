@@ -20,6 +20,8 @@
 
 无 npm 依赖、无安装脚本。安装、mock 测试、读取缓存状态均不需要 Google 凭证。
 
+**真实计算的平台限制**：Google 官方 Colab CLI 当前只支持 Linux/macOS，尚不支持 Windows。这里的 Windows 验证覆盖 Magpie 宿主与 fake CLI；真实账号在 Linux/macOS 或 WSL 中的 Linux Magpie/Colab 环境另行验收，当前没有原生 Windows 到 WSL 的执行桥。详见[正式版安装、搜索发现与多账号验收指引](docs/INSTALL-AND-ACCEPTANCE.zh-CN.md)，其中包含本地一步安装、发布途径、独立 ADC 和零 CU/429 切换步骤。
+
 ## 本地安装
 
 在本仓库执行：

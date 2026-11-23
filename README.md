@@ -20,6 +20,8 @@ Execution is disabled by default. The plugin only executes code on **existing na
 
 There are no npm dependencies or installation scripts. No credentials are required to install the plugin, run the mock tests or inspect cached status.
 
+**Live-compute platform limit:** Google's current Colab CLI supports Linux/macOS, not Windows. Windows validation covers the Magpie host and fake CLI. Live profiles require separate acceptance on Linux/macOS, or Linux Magpie/Colab inside WSL; this plugin has no native Windows-to-WSL execution bridge. See the [installation, discovery and multi-account acceptance guide (Chinese)](docs/INSTALL-AND-ACCEPTANCE.zh-CN.md).
+
 ## Local installation
 
 From this repository:
