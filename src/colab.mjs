@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { overlaps } from "./config.mjs";
 
 const messages = {
@@ -60,8 +61,17 @@ export function parseUsage(stdout) {
 
 export function accountEnvironment(account, parent = process.env) {
   return {
-    PATH: parent.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    PATH: parent.PATH ?? (process.platform === "win32" ? parent.Path : undefined) ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: account.home,
+    ...(process.platform === "win32" ? {
+      USERPROFILE: account.home,
+      APPDATA: join(account.home, "AppData", "Roaming"),
+      LOCALAPPDATA: join(account.home, "AppData", "Local"),
+      TEMP: join(account.home, ".cache"),
+      TMP: join(account.home, ".cache"),
+      SystemRoot: parent.SystemRoot ?? parent.SYSTEMROOT ?? "C:\\Windows",
+      WINDIR: parent.SystemRoot ?? parent.SYSTEMROOT ?? "C:\\Windows",
+    } : {}),
     XDG_CONFIG_HOME: join(account.home, ".config"),
     XDG_CACHE_HOME: join(account.home, ".cache"),
     XDG_DATA_HOME: join(account.home, ".local", "share"),
@@ -87,21 +97,37 @@ async function ensurePrivateDirectory(directory) {
     if (parent === ancestor) break;
     ancestor = parent;
   }
-  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const created = await mkdir(directory, { recursive: true, mode: 0o700 });
   const metadata = await lstat(directory);
-  if (!metadata.isDirectory() || metadata.isSymbolicLink() || (metadata.mode & 0o077) !== 0 ||
+  if (!metadata.isDirectory() || metadata.isSymbolicLink() ||
+      (process.platform !== "win32" && (metadata.mode & 0o077) !== 0) ||
       (process.getuid && metadata.uid !== process.getuid())) {
     throw new ColabError("local");
   }
+  return { path: directory, created: created !== undefined };
 }
 
 export async function prepareProfile(account) {
-  await ensurePrivateDirectory(account.home);
+  const directories = [await ensurePrivateDirectory(account.home)];
   if (overlaps(await realpath(account.home), await realpath(homedir()))) {
     throw new ColabError("local");
   }
-  for (const suffix of [".config", ".config/gcloud", ".config/gcloud-runtime", ".config/colab-cli", ".cache", ".local", ".local/share"]) {
-    await ensurePrivateDirectory(join(account.home, suffix));
+  const suffixes = [".config", ".config/gcloud", ".config/gcloud-runtime", ".config/colab-cli", ".cache", ".local", ".local/share"];
+  if (process.platform === "win32") suffixes.push("AppData", "AppData/Roaming", "AppData/Local");
+  for (const suffix of suffixes) {
+    directories.push(await ensurePrivateDirectory(join(account.home, suffix)));
+  }
+  if (process.platform === "win32") {
+    const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows";
+    await runProcess(join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), [
+      "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+      "-File", fileURLToPath(new URL("./windows-profile.ps1", import.meta.url)),
+    ], {
+      env: { SystemRoot: systemRoot, WINDIR: systemRoot },
+      cwd: account.home,
+      stdin: JSON.stringify(directories),
+      timeoutMs: 8000,
+    }).catch(() => { throw new ColabError("local"); });
   }
 }
 
@@ -122,7 +148,13 @@ export function runProcess(executable, args, { env, cwd, stdin = "", signal, tim
       killTimer.unref();
     };
     try {
-      child = spawn(executable, args, { env, cwd, shell: false, stdio: ["pipe", "pipe", "pipe"] });
+      if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(executable)) {
+        return reject(new ColabError("local"));
+      }
+      const javascript = [".mjs", ".cjs", ".js"].includes(extname(executable).toLowerCase());
+      child = spawn(javascript ? process.execPath : executable, javascript ? [executable, ...args] : args, {
+        env, cwd, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+      });
     } catch {
       return reject(new ColabError("local"));
     }

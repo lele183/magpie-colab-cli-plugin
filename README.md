@@ -14,6 +14,7 @@ Execution is disabled by default. The plugin only executes code on **existing na
 
 - Node.js 22+ for development/tests; Magpie runs the plugin in its own Bun host.
 - Magpie with v1 plugin factories, JSON Schema tools and `auth.usage`. Verified locally with **Magpie 0.1.4685**, November 23, 2026.
+- Windows PowerShell validation uses Node.js **22.19.0** and the installed **Magpie 0.1.4682**. Windows profiles require an NTFS directory owned by the current user; Windows PowerShell validates its ACL. New directories receive a private ACL, and existing directories granting other identities access are rejected (SYSTEM and Administrators are allowed). POSIX profiles retain the `0700` check.
 - For real use, Google's [`colab` CLI](https://github.com/googlecolab/google-colab-cli), with `--auth adc`, `--config`, `usage` and `exec --session`. It was **not installed or run against Google during development**. The adapter targets the upstream source pinned in [research](docs/RESEARCH.md).
 - Operator-created, separate ADC sign-ins for each profile. The plugin never opens or parses credential files; the official CLI authenticates its own requests when an operator subsequently uses it.
 
@@ -31,7 +32,7 @@ magpie plugin options "$PWD" "$(cat examples/options.json)"
 magpie plugin list --json
 ```
 
-Before setting options, edit the **nonsecret** example to give every profile a writable absolute home directory. `/srv/magpie-colab/accounts/...` is an example, not a directory the installation creates. You may use private subdirectories of your own home. Existing profile directories must belong to the current user and have mode `0700`; profiles must not overlap or use symlinked directory components.
+Before setting options, edit the **nonsecret** example to give every profile a writable absolute home directory. `/srv/magpie-colab/accounts/...` is an example, not a directory the installation creates. You may use private subdirectories of your own home. Existing profile directories must belong to the current user and have mode `0700` on POSIX or a private ACL on Windows; profiles must not overlap or use symlinked directory components.
 
 Keep the local source directory in place. Magpie supports a local package directory, and the entry imports the accompanying `src/` files. The installed tool names are:
 
@@ -40,9 +41,11 @@ Keep the local source directory in place. Magpie supports a local package direct
 
 These names were confirmed with the real Magpie loader. The prefix follows the package name.
 
+On Windows, use fully qualified profile paths such as `C:\\ColabProfiles\\research-a` in JSON. Use a native `colab.exe` or an absolute JavaScript entry point for `colabExecutable`; `.cmd`/`.bat` wrappers are explicitly rejected because subprocesses never run through a command shell. JavaScript entries run through the host's Node/Bun executable, so the tests do not depend on POSIX executable bits or shebang support.
+
 ## Prepare accounts explicitly
 
-Google's current OAuth implementation uses one OS-keyring service/username for all CLI invocations. Changing `HOME` alone does **not** isolate that keyring. This plugin always passes `--auth adc`, sets an explicit per-profile `GOOGLE_APPLICATION_CREDENTIALS` path, and removes the inherited environment apart from `PATH`. During execution, `CLOUDSDK_CONFIG` points to `.config/gcloud-runtime`, while the explicit ADC remains under `.config/gcloud`. These paths must differ: Google Auth special-cases the SDK-default ADC path and can fall back to machine credentials when it is missing. With a distinct explicit path, missing ADC fails before fallback discovery.
+Google's current OAuth implementation uses one OS-keyring service/username for all CLI invocations. Changing `HOME` alone does **not** isolate that keyring. This plugin always passes `--auth adc`, sets an explicit per-profile `GOOGLE_APPLICATION_CREDENTIALS` path, and removes the inherited environment apart from `PATH` and the Windows system directory. During execution, `CLOUDSDK_CONFIG` points to `.config/gcloud-runtime`, while the explicit ADC remains under `.config/gcloud`. These paths must differ: Google Auth special-cases the SDK-default ADC path and can fall back to machine credentials when it is missing. With a distinct explicit path, missing ADC fails before fallback discovery.
 
 An operator can prepare an individual profile outside this plugin. The following example is **manual setup**, opens Google's sign-in flow, and must be repeated with a different directory and Google account:
 
@@ -173,6 +176,8 @@ npm run test:magpie
 Unit and subprocess tests use mocks or a fake CLI; no Google service, credential file or runtime is accessed. Scenarios cover CU aggregation, polling concurrency/cache, zero/negative/unknown balances, quota/auth/transient failover, rest/recovery, sticky selection, replay permission, cancellations, timeouts, output caps, process isolation and stale-probe races.
 
 The optional host smoke creates and removes a temporary `HOME` and config, installs this local package there, registers two synthetic profiles, and verifies both quota rows using only the fake CLI. It does not modify your normal Magpie installation data. The script invokes the host's ordinary quota loader against an otherwise empty temporary home; all account data there was generated by the test.
+
+On Windows the smoke also redirects `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and temporary directories, uses the installed console launcher (`magpie.com`), and tests paths containing spaces. It starts a temporary gateway on a dedicated loopback port, invokes refreshed and cached status through the real Magpie tool command, then stops that gateway and removes the temporary data. Set `MAGPIE_TEST_EXECUTABLE` to an absolute host executable path if Magpie is not on `PATH`. First use may download Magpie's Bun host into the temporary cache. Colab subprocesses also receive profile-specific native Windows home, app-data and temporary paths; only `PATH` and the Windows system directory are retained from the parent environment.
 
 See [design and compatibility evidence](docs/RESEARCH.md), [validation](docs/VALIDATION.md) and [community submission checklist](docs/SUBMISSION.md).
 

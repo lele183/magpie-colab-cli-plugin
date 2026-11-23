@@ -62,6 +62,9 @@ export function normalizeOptions(options = {}) {
       !(colabExecutable === "colab" || isAbsolute(colabExecutable))) {
     throw new Error("colabExecutable must be colab or an absolute executable path");
   }
+  if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(colabExecutable)) {
+    throw new Error("Windows requires a native executable or JavaScript file, not a .cmd/.bat shell wrapper");
+  }
   if (options.allowExecution !== undefined && typeof options.allowExecution !== "boolean") {
     throw new Error("allowExecution must be boolean");
   }

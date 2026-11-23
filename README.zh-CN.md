@@ -14,6 +14,7 @@
 
 - 开发和测试：Node.js 22+；Magpie 在其自己的 Bun 插件宿主中加载插件。
 - 已在 **Magpie 0.1.4685** 上验证本地安装、账号引用注册与 CU 上报，验证日期为 **2026 年 11 月 23 日**。
+- 本机 Windows PowerShell 实测环境为 **Node.js 22.19.0 / Magpie 0.1.4682**。Windows 账号目录须位于支持 ACL 的 NTFS 文件系统且归当前用户所有；插件通过 Windows PowerShell 检查 ACL，新建目录设置私有 ACL，已有目录向其他身份开放访问时拒绝使用（SYSTEM、Administrators 除外）。POSIX 系统保留 `0700` 检查。
 - 真实使用需自行安装 Google 官方 [`colab` CLI](https://github.com/googlecolab/google-colab-cli)，具备 `--auth adc`、`--config`、`usage` 和 `exec --session`。开发过程**未安装或调用真实 Colab CLI**；适配依据为[调研记录](docs/RESEARCH.md)中固定版本的官方源码。
 - 操作者提前为各账号建立独立 ADC 认证。插件自身不打开或解析凭证文件；后续真实使用时由官方 CLI 在隔离配置内自行认证。
 
@@ -31,7 +32,7 @@ magpie plugin options "$PWD" "$(cat examples/options.json)"
 magpie plugin list --json
 ```
 
-设置 options 前，请编辑不含秘密的示例配置，为每个账号指定自己有权限使用的绝对目录。`/srv/magpie-colab/accounts/...` 只是示例，安装不会创建这些账号目录；也可使用当前用户 HOME 下的独立子目录。既有账号目录必须属于当前用户、权限为 `0700`；目录不能相同、互相嵌套或经过符号链接。
+设置 options 前，请编辑不含秘密的示例配置，为每个账号指定自己有权限使用的绝对目录。`/srv/magpie-colab/accounts/...` 只是示例，安装不会创建这些账号目录；也可使用当前用户 HOME 下的独立子目录。既有账号目录必须属于当前用户，POSIX 权限为 `0700`，Windows 使用私有 ACL；目录不能相同、互相嵌套或经过符号链接。
 
 请保留仓库目录。Magpie 可安装本地包目录，入口还会导入 `src/` 中的模块。真实宿主确认的工具名称为：
 
@@ -40,9 +41,13 @@ magpie plugin list --json
 
 工具前缀来自包名。
 
+Windows JSON 配置请使用带盘符的绝对路径，例如 `C:\\ColabProfiles\\research-a`。`colabExecutable` 使用原生 `colab.exe` 或 JavaScript 入口的绝对路径；插件明确拒绝 `.cmd`/`.bat` 包装器，子进程不经过命令 shell。JavaScript 由宿主 Node/Bun 解释执行，因此测试不依赖 POSIX 可执行位、shebang 或 Git 的 `fileMode`。
+
+可在 PowerShell 执行 `npm run test:magpie` 复现隔离验证。脚本将 `HOME`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、XDG 和临时目录全部指向新建测试目录，使用本机 `magpie.com`，测试含空格路径，并启动专用回环端口的临时 gateway 调用刷新/缓存状态工具，结束后停止该 gateway 并删除测试目录。Magpie 不在 `PATH` 时可用 `MAGPIE_TEST_EXECUTABLE` 指定绝对路径。首次运行可能下载 Bun 插件宿主到测试缓存；Colab 始终为 fake CLI。
+
 ## 独立认证与账号注册
 
-官方 CLI 当前 OAuth 方式使用固定的系统 keyring service/username；**仅修改 HOME 不能隔离 keyring**。本插件固定使用 `--auth adc`，逐账号设置显式 `GOOGLE_APPLICATION_CREDENTIALS` 路径，并清除除 `PATH` 外的继承环境。执行时 `CLOUDSDK_CONFIG` 指向 `.config/gcloud-runtime`，显式 ADC 则保留在 `.config/gcloud`；两个路径必须不同，因为 Google Auth 对 SDK 默认 ADC 路径有特殊分支，文件缺失时可能继续发现机器凭证。使用不同的显式路径后，ADC 缺失会在回退发现前直接失败。
+官方 CLI 当前 OAuth 方式使用固定的系统 keyring service/username；**仅修改 HOME 不能隔离 keyring**。本插件固定使用 `--auth adc`，逐账号设置显式 `GOOGLE_APPLICATION_CREDENTIALS` 路径，并清除除 `PATH` 和 Windows 系统目录外的继承环境。Windows 的 `USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`TEMP` 和 `TMP` 也指向账号私有目录。执行时 `CLOUDSDK_CONFIG` 指向 `.config/gcloud-runtime`，显式 ADC 则保留在 `.config/gcloud`；两个路径必须不同，因为 Google Auth 对 SDK 默认 ADC 路径有特殊分支，文件缺失时可能继续发现机器凭证。使用不同的显式路径后，ADC 缺失会在回退发现前直接失败。
 
 下面是操作者自行执行的**手工认证示例**，会启动 Google 登录流程；每个账号分别使用不同目录、不同 Google 身份。本次开发没有执行这些真实登录命令：
 

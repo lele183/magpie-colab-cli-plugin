@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmod, mkdtemp, mkdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,8 +57,8 @@ test("environment isolates ADC, home and config and drops inherited secrets and 
     PYTHONPATH: "/mock/wrong", NODE_OPTIONS: "--mock", HTTP_PROXY: "mock-proxy",
   });
   assert.equal(env.HOME, "/mock/a");
-  assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, "/mock/a/.config/gcloud/application_default_credentials.json");
-  assert.equal(env.CLOUDSDK_CONFIG, "/mock/a/.config/gcloud-runtime");
+  assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, join("/mock/a", ".config", "gcloud", "application_default_credentials.json"));
+  assert.equal(env.CLOUDSDK_CONFIG, join("/mock/a", ".config", "gcloud-runtime"));
   for (const field of ["GOOGLE_API_KEY", "DBUS_SESSION_BUS_ADDRESS", "PYTHONPATH", "NODE_OPTIONS", "HTTP_PROXY"]) {
     assert.equal(env[field], undefined);
   }
@@ -81,7 +82,7 @@ test("CLI uses fixed argument arrays and stdin, never a shell or code file", asy
   const account = { id: "a", home: "/mock/a" };
   assert.equal((await cli.usage(account)).balance, 12.5);
   await cli.execute(account, { session: "shared", code: 'print("$(do-not-run)")' });
-  assert.deepEqual(calls[0][1], ["--auth", "adc", "--config", "/mock/a/.config/colab-cli/sessions.json", "usage"]);
+  assert.deepEqual(calls[0][1], ["--auth", "adc", "--config", join("/mock/a", ".config", "colab-cli", "sessions.json"), "usage"]);
   assert.deepEqual(calls[1][1].slice(-3), ["exec", "--session", "shared"]);
   assert.equal(calls[1][2].stdin, 'print("$(do-not-run)")');
   assert.equal(calls[1][2].cwd, "/mock/a");
@@ -94,15 +95,48 @@ test("local profile failures are sanitized", async () => {
   await assert.rejects(cli.usage({ home: "/mock/a" }), { kind: "local" });
 });
 
-test("private profile preparation rejects symlinked or public directories", async (context) => {
+test("private profile preparation rejects symlinked directories", async (context) => {
   const root = await mkdtemp(join(tmpdir(), "magpie-colab-tests-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   await prepareProfile({ home: join(root, "private") });
-  await mkdir(join(root, "public"), { mode: 0o755 });
-  await chmod(join(root, "public"), 0o755);
-  await assert.rejects(prepareProfile({ home: join(root, "public") }), { kind: "local" });
-  await symlink(join(root, "private"), join(root, "alias"));
+  await symlink(join(root, "private"), join(root, "alias"), process.platform === "win32" ? "junction" : "dir");
   await assert.rejects(prepareProfile({ home: join(root, "alias", "child") }), { kind: "local" });
+});
+
+test("private profile preparation rejects public directory permissions", async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "magpie-colab-tests-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "public");
+  await mkdir(directory, { mode: 0o755 });
+  if (process.platform === "win32") {
+    const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+    const result = spawnSync(join(systemRoot, "System32", "icacls.exe"), [directory, "/grant", "*S-1-1-0:(OI)(CI)R"], {
+      encoding: "utf8", windowsHide: true,
+    });
+    assert.equal(result.status, 0);
+  } else {
+    await chmod(directory, 0o755);
+  }
+  await assert.rejects(prepareProfile({ home: directory }), { kind: "local" });
+});
+
+test("Windows profile environment redirects all native home and temp paths", { skip: process.platform !== "win32" }, () => {
+  const env = accountEnvironment({ home: "C:\\test\\profile" }, { SystemRoot: "C:\\Windows", Path: "C:\\bin" });
+  assert.equal(env.USERPROFILE, "C:\\test\\profile");
+  assert.equal(env.APPDATA, join(env.HOME, "AppData", "Roaming"));
+  assert.equal(env.LOCALAPPDATA, join(env.HOME, "AppData", "Local"));
+  assert.equal(env.TEMP, join(env.HOME, ".cache"));
+  assert.equal(env.TMP, env.TEMP);
+  assert.equal(env.SystemRoot, "C:\\Windows");
+  assert.equal(env.PATH, "C:\\bin");
+});
+
+test("Windows batch wrappers are rejected without invoking a shell", { skip: process.platform !== "win32" }, async () => {
+  for (const extension of ["cmd", "bat"]) {
+    const executable = join(tmpdir(), `mock.${extension}`);
+    assert.throws(() => normalizeOptions({ colabExecutable: executable }), /\.cmd\/\.bat/);
+    await assert.rejects(runProcess(executable, [], processOptions()), { kind: "local" });
+  }
 });
 
 function processOptions(extra = {}) {

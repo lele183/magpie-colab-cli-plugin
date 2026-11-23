@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-import { basename } from "node:path";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 
-if (!process.env.HOME?.startsWith("/tmp/magpie-colab-tests-")) {
+const home = process.env.HOME;
+if (!home || !isAbsolute(home) ||
+    !resolve(home).split(sep).slice(0, -1).some((part) => part.startsWith("magpie-colab-tests-"))) {
   throw new Error("Mock executable only runs inside test profile directories");
 }
 const args = process.argv.slice(2);
-if (process.env.GOOGLE_APPLICATION_CREDENTIALS === `${process.env.CLOUDSDK_CONFIG}/application_default_credentials.json`) {
+if (process.env.GOOGLE_APPLICATION_CREDENTIALS === join(process.env.CLOUDSDK_CONFIG, "application_default_credentials.json")) {
   throw new Error("Explicit ADC must not use the SDK-default special case");
 }
 if (args[0] !== "--auth" || args[1] !== "adc" || args[2] !== "--config") {
