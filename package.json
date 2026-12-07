@@ -1,6 +1,6 @@
 {
   "name": "magpie-colab-cli-plugin",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Magpie tools and multi-account console for isolated Google Colab CLI accounts, CU monitoring, keepalive, GPU sniper, and failover",
   "type": "module",
   "main": "./index.mjs",

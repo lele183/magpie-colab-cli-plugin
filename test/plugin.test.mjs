@@ -40,26 +40,29 @@ test("default execution is gated before looking for colab", async () => {
   await assert.rejects(hooks.tool.execute.execute({ code: "print(1)", session: "session" }), /disabled/);
 });
 
-test("full plugin flow uses only fake CLI profiles for CU polling and quota failover", async (context) => {
+test("full plugin flow uses only fake CLI profiles for CU polling and quota failover", { timeout: 45_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "magpie-colab-tests-"));
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const executable = fileURLToPath(new URL("./fixtures/fake-colab.mjs", import.meta.url));
-  const hooks = await entry.ColabCliPlugin({}, {
-    colabExecutable: executable, allowExecution: true,
-    accounts: ["mock-empty", "mock-quota", "mock-healthy"].map((id) => ({ id, home: join(root, id) })),
-  });
-  const before = JSON.parse(await hooks.tool.status.execute({ refresh: true }));
-  assert.equal(before.totalKnownComputeUnits, 50);
-  assert.equal(before.accounts[0].status, "cooling");
-  const result = JSON.parse(await hooks.tool.execute.execute({
-    code: 'print("mock-only")', session: "shared", replaySafe: true,
-  }));
-  assert.deepEqual(result.attempts, ["mock-quota", "mock-healthy"]);
-  assert.equal(JSON.parse(result.output).profile, "mock-healthy");
-  assert.equal(JSON.parse(result.output).config, join(root, "mock-healthy", ".config/colab-cli/sessions.json"));
-  const usage = await hooks.auth.usage(async () => ({ profileId: "mock-healthy" }));
-  assert.equal(usage.windows[0].balance, 25);
-  const state = JSON.parse(await hooks.tool.status.execute());
-  assert.equal(state.accounts[1].failureKind, "quota");
-  assert.equal(state.currentAccount, "mock-healthy");
+  try {
+    const executable = fileURLToPath(new URL("./fixtures/fake-colab.mjs", import.meta.url));
+    const hooks = await entry.ColabCliPlugin({}, {
+      colabExecutable: executable, allowExecution: true,
+      accounts: ["mock-empty", "mock-quota", "mock-healthy"].map((id) => ({ id, home: join(root, id) })),
+    });
+    const before = JSON.parse(await hooks.tool.status.execute({ refresh: true }));
+    assert.equal(before.totalKnownComputeUnits, 50);
+    assert.equal(before.accounts[0].status, "cooling");
+    const result = JSON.parse(await hooks.tool.execute.execute({
+      code: 'print("mock-only")', session: "shared", replaySafe: true,
+    }));
+    assert.deepEqual(result.attempts, ["mock-quota", "mock-healthy"]);
+    assert.equal(JSON.parse(result.output).profile, "mock-healthy");
+    assert.equal(JSON.parse(result.output).config, join(root, "mock-healthy", ".config/colab-cli/sessions.json"));
+    const usage = await hooks.auth.usage(async () => ({ profileId: "mock-healthy" }));
+    assert.equal(usage.windows[0].balance, 25);
+    const state = JSON.parse(await hooks.tool.status.execute());
+    assert.equal(state.accounts[1].failureKind, "quota");
+    assert.equal(state.currentAccount, "mock-healthy");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
