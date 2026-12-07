@@ -33,7 +33,7 @@ Account discovery is suppressed during package/registration checks. For the quot
 
 Date: **November 23, 2026**, America/New_York. Windows PowerShell, Node.js **22.19.0**, installed Magpie **0.1.4682**.
 
-The installed console entry is `C:\Users\godsh\AppData\Local\Programs\magpie\magpie.com`; its native host is the adjacent `magpie.exe`. No upgrade or production plugin registration was performed.
+The installed console entry is `%LOCALAPPDATA%\Programs\magpie\magpie.com`; its native host is the adjacent `magpie.exe`. No upgrade or production plugin registration was performed.
 
 Initial `npm test`: **74 passed / 6 failed** out of 80. Failures exposed POSIX-only path assertions, a root-directory assumption on a different drive, POSIX permission checks rejecting Windows directories, and the resulting full-plugin subprocess failure. The fake CLI also assumed `/tmp` and a directly executable shebang file.
 
@@ -61,6 +61,34 @@ The Windows fixes are committed as **`4007a39`**. The fixture retains its origin
 After adding the installation/acceptance guide, `npm pack --dry-run --json` selects **15 files**, including that guide and the Windows ACL helper, and excludes tests, development scripts and account data. The documented targeted failover test passes; all seven shell examples in the guide pass a syntax-only check.
 
 Follow-up public-source research confirms Google's current Colab CLI README supports Linux/macOS only. Windows host/mock acceptance does not establish native Windows live-Colab support. See [installation, discovery and multi-account acceptance](INSTALL-AND-ACCEPTANCE.zh-CN.md) for the supported-platform boundary and user-operated steps.
+
+## Windows to WSL and CU routing
+
+Date: **November 23, 2026**, America/New_York. Windows PowerShell, Node.js **22.19.0**, installed Windows Magpie **0.1.4682**, WSL distribution **Ubuntu**, non-root Linux user.
+
+The existing WSL Colab CLI is **0.7.4**, at `~/.local/bin/colab`. Only safe help and package authentication source were inspected. This installed version supports `--auth oauth2|adc`; OAuth2 stores credentials under the selected HOME, unlike the earlier keyring-based implementation pinned in the research record. No `COLAB_CLI_*` storage override was found in this installed package. No Google login or authenticated CLI invocation was performed.
+
+The implementation adds strict `wsl` configuration, Linux-only profile paths, HOME/XDG/ADC/session isolation, directory ownership and `0700` checks, symlink rejection, constant preparation script with separate path arguments, CLI argument arrays, stdin code transport, and a Linux GNU `timeout` deadline. The bridge clears both the Windows launch environment and Linux CLI environment. Missing OAuth2 credentials fail before CLI dispatch; no credential contents are opened by plugin code.
+
+Routing now supports `sticky` (unchanged default), `highest-cu` (fresh eligible balances descending, deterministic rotating ties) and `round-robin`. Tests exercise reserve/zero/unknown/cooling exclusions, balance changes, serialization, cooldown recovery, 429/Retry-After failover and explicit replay permission in all three strategies.
+
+Run in PowerShell:
+
+```powershell
+$env:MAGPIE_TEST_WSL = "Ubuntu"
+npm test
+npm run check
+npm run test:magpie
+npm pack --dry-run --json
+```
+
+The real WSL integration test creates an isolated `/tmp/magpie-colab-wsl-*` tree with a Python fake CLI, never invoking the user's Colab executable. It checks 0/90/50 CU observations, highest-CU dispatch to the 90 CU profile, synthetic 429 followed by the 50 CU profile, literal stdin, Linux cwd, missing OAuth2 authentication, unsafe permissions and symlink rejection. The fake CLI uses no credential file. All test directories are removed on exit.
+
+The optional Magpie smoke with `MAGPIE_TEST_WSL` installs this package using the real **0.1.4682** binary inside a new temporary Windows home/configuration. It registers two synthetic profiles and uses **Magpie's actual Bun host → wsl.exe → Linux fake CLI**. Verified results: both tools load, each quota card reports **25 CU**, refreshed gateway status reports **50 available/known CU**, `routing: "highest-cu"`, both profiles healthy, and cached timestamps stay unchanged. The temporary gateway is stopped and its Windows/WSL directories are removed.
+
+Final results: **138/138 tests passed**, with zero failures, skips or cancellations when `MAGPIE_TEST_WSL=Ubuntu`; `npm run check` passed. `npm pack --dry-run --json` selects **17 files**, including `src/wsl.mjs` and `examples/options.wsl.json`, excluding test fixtures/scripts and account data. Both option examples pass normalization. All **16** POSIX shell examples across the acceptance guide and bilingual READMEs pass `sh -n` (syntax only; login/compute examples were not executed). `git diff --check` passed.
+
+Without `MAGPIE_TEST_WSL`, the real WSL integration test is skipped and the Magpie smoke retains its original native fake-CLI behavior. These results establish the installed host's WSL transport and controlled routing, not authenticated Google account acceptance. The step-by-step user-operated OAuth2/ADC enrollment and production setup are documented in [INSTALL-AND-ACCEPTANCE.zh-CN.md](INSTALL-AND-ACCEPTANCE.zh-CN.md).
 
 ## Meaning and limits
 

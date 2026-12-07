@@ -36,6 +36,10 @@ The implementation can be reviewed locally. A community submission, package publ
 
 ## Suggested submission description / 建议提交描述
 
-> Add a Colab CLI compute-tool plugin with isolated per-account ADC profiles, per-account CU credit reporting, and ordered/sticky failover after exhausted quota, authentication failures or transient service errors. The package exposes cached/polled status and existing-session execution; post-dispatch replay requires explicit idempotency permission. No language models or runtime provisioning are advertised. Include mock unit/subprocess tests, isolated Magpie host acceptance and bilingual installation instructions.
+> Add a multi-account Google Colab CLI compute-tool and native console page plugin (`magpie.page`, default port `17865`) with zero runtime dependencies. It combines:
+> 1. Isolated per-account ADC/OAuth2 profiles, per-account CU credit reporting (`auth.usage`, zero chat models), and ordered/sticky/highest-CU failover with cooldown and explicit `replaySafe` replay gating (`allowExecution: false` by default).
+> 2. An opt-in standalone & Magpie-embedded multi-account Colab Console (`autoStartConsole: false` and `enableConsoleTools: false` by default) featuring direct Colab tunnel monitoring (`/tun/m/*`), Jupyter Proxy live RAM/VRAM & idle countdown, 4-minute dual-state WebSocket keepalive, `auto` highest-CU GPU sniper with 429 exponential backoff, zero-dependency HTTP/HTTPS/SOCKS5 + WebSocket no-TUN proxy engine, and `bridge.json`-decoupled Stdio MCP support.
+>
+> **Credits & Acknowledgments:** Special thanks to [`cyscjl/agy-colab-panel`](https://github.com/cyscjl/agy-colab-panel) (MIT License). `src/console/proxy.mjs` and `src/console/proxy-detect.mjs` are ported and adapted from `cyscjl/agy-colab-panel` (see `NOTICE`), and the console's dual-state WebSocket keepalive, Jupyter Proxy real-time monitoring, GPU sniper 429 exponential backoff, and `bridge.json` MCP decoupling are directly inspired by its design.
 
 Include the measured test results from `docs/VALIDATION.md`, exact Magpie version and upstream source/release compatibility target. Do not claim a real GPU or live-Google test that was not performed.

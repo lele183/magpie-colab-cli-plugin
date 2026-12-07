@@ -108,18 +108,37 @@ export class AccountRouter {
     return this.snapshot();
   }
 
+  available(state, now = this.now()) {
+    return state.status === "healthy" && state.cooldownUntil <= now &&
+      state.checkedAt !== null && (this.config.pollIntervalMs === 0 || now - state.checkedAt < this.config.pollIntervalMs) &&
+      Number.isFinite(state.balance) && state.balance > this.config.minComputeUnits;
+  }
+
+  orderedAccounts() {
+    const routing = this.config.routing ?? "sticky";
+    const ordered = [...this.config.accounts];
+    const current = ordered.findIndex((account) => account.id === this.currentAccount);
+    const start = current < 0 ? 0 : routing === "sticky" ? current : current + 1;
+    ordered.push(...ordered.splice(0, start));
+    const now = this.now();
+    const eligible = ordered.filter((account) => this.available(this.states.get(account.id), now));
+    if (routing === "highest-cu") {
+      eligible.sort((first, second) => this.states.get(second.id).balance - this.states.get(first.id).balance);
+    }
+    return eligible;
+  }
+
   snapshot() {
     const now = this.now();
     const accounts = [...this.states.values()].map(({ revision, ...state }) => ({
       ...state,
       status: state.status === "cooling" && state.cooldownUntil <= now ? "needs-probe" : state.status,
-      available: state.status === "healthy" && state.cooldownUntil <= now &&
-        state.checkedAt !== null && (this.config.pollIntervalMs === 0 || now - state.checkedAt < this.config.pollIntervalMs) &&
-        state.balance > this.config.minComputeUnits,
+      available: this.available(state, now),
       stale: state.checkedAt === null ||
         (this.config.pollIntervalMs > 0 && now - state.checkedAt >= this.config.pollIntervalMs),
     }));
     return {
+      routing: this.config.routing ?? "sticky",
       currentAccount: this.currentAccount,
       totalKnownComputeUnits: accounts.reduce((total, state) => total + (state.balance ?? 0), 0),
       availableComputeUnits: accounts.filter((state) => state.available).reduce((total, state) => total + state.balance, 0),
@@ -148,16 +167,15 @@ export class AccountRouter {
     }
     if (signal?.aborted) throw new ColabError("aborted");
     await this.refresh({ signal });
-    const ordered = [...this.config.accounts];
-    const current = ordered.findIndex((account) => account.id === this.currentAccount);
-    if (current > 0) ordered.push(...ordered.splice(0, current));
+    const routing = this.config.routing ?? "sticky";
+    const ordered = this.orderedAccounts();
     const attempts = [];
     for (const account of ordered) {
       if (signal?.aborted) throw new ColabError("aborted");
       const state = this.states.get(account.id);
-      if (state.status !== "healthy" || state.cooldownUntil > this.now()) continue;
+      if (!this.available(state)) continue;
       attempts.push(account.id);
-      this.record("attempt", account.id);
+      this.record("attempt", account.id, { routing, balance: state.balance });
       try {
         const result = await this.cli.execute(account, { code: job.code, session: job.session, signal });
         if (signal?.aborted) throw new ColabError("aborted");
@@ -166,7 +184,9 @@ export class AccountRouter {
         state.successes += 1;
         state.revision += 1;
         state.checkedAt = null;
-        this.record(attempts.length > 1 || (previous && previous !== account.id) ? "failover" : "selected", account.id, { previous });
+        this.record(attempts.length > 1 || (previous && previous !== account.id) ? "failover" : "selected", account.id, {
+          previous, routing, balance: state.balance,
+        });
         return { accountId: account.id, session: job.session, attempts, ...result };
       } catch (error) {
         if (signal?.aborted || error.kind === "aborted") throw new ColabError("aborted");

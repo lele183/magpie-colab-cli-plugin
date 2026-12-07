@@ -5,6 +5,9 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runProcess } from "../src/colab.mjs";
+import { normalizeOptions } from "../src/config.mjs";
+import { wslCommand } from "../src/wsl.mjs";
 
 const project = dirname(dirname(fileURLToPath(import.meta.url)));
 const root = await mkdtemp(join(tmpdir(), "magpie-colab-tests-host Windows "));
@@ -28,6 +31,48 @@ const env = {
 await mkdir(env.TEMP, { recursive: true });
 const magpie = process.env.MAGPIE_TEST_EXECUTABLE ?? (process.platform === "win32" ? "magpie.com" : "magpie");
 let gateway;
+let wslRoot;
+let linux;
+
+async function smokeOptions() {
+  if (!process.env.MAGPIE_TEST_WSL) {
+    return {
+      colabExecutable: join(project, "test/fixtures/fake-colab.mjs"),
+      allowExecution: false,
+      accounts: ["mock-a", "mock-b"].map((id) => ({ id, home: join(root, "profiles", id) })),
+    };
+  }
+  assert.equal(process.platform, "win32", "WSL smoke requires Windows");
+  const config = normalizeOptions({
+    wsl: { distribution: process.env.MAGPIE_TEST_WSL, executable: "/bin/false", profilesRoot: "/tmp/mock" },
+  });
+  linux = async (args, stdin = "") => {
+    const command = wslCommand(config, ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", ...args]);
+    return runProcess(command.executable, command.args, { env: command.env, stdin, timeoutMs: 15_000 });
+  };
+  wslRoot = (await linux(["/usr/bin/python3", "-c",
+    'import tempfile; print(tempfile.mkdtemp(prefix="magpie-colab-wsl-host-"))',
+  ])).stdout.trim();
+  assert.match(wslRoot, /^\/tmp\/magpie-colab-wsl-host-[a-zA-Z0-9_-]+$/);
+  const executable = `${wslRoot}/fake colab`;
+  await linux(["/usr/bin/python3", "-c",
+    'import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.write_text(sys.stdin.read()); p.chmod(0o700)',
+    executable,
+  ], `#!/usr/bin/python3
+import os, sys
+assert os.environ["HOME"].startswith("${wslRoot}/")
+assert os.getcwd() == os.environ["HOME"]
+assert sys.argv[1:3] == ["--auth", "adc"]
+assert sys.argv[3:5] == ["--config", os.environ["HOME"] + "/.config/colab-cli/sessions.json"]
+assert sys.argv[5:] == ["usage"]
+print("Current balance: 25.00 compute units\\nUsage rate: 0.00/hr\\nActive assignments: 0")
+`);
+  return {
+    wsl: { distribution: config.wsl.distribution, executable, profilesRoot: `${wslRoot}/profiles with spaces` },
+    colabAuth: "adc", routing: "highest-cu", allowExecution: false,
+    accounts: [{ id: "mock-a" }, { id: "mock-b" }], probeTimeoutMs: 15_000,
+  };
+}
 
 async function startGateway() {
   const reservation = createServer();
@@ -78,13 +123,9 @@ function command(args, input = "", subscriptions = false) {
 try {
   console.log(command(["--version"]).trim());
   console.log(command(["data"]).trim());
-  const executable = join(project, "test/fixtures/fake-colab.mjs");
+  const options = await smokeOptions();
   command(["plugin", "add", project]);
-  command(["plugin", "options", project, JSON.stringify({
-    colabExecutable: executable,
-    allowExecution: false,
-    accounts: ["mock-a", "mock-b"].map((id) => ({ id, home: join(root, "profiles", id) })),
-  })]);
+  command(["plugin", "options", project, JSON.stringify(options)]);
   for (const id of ["mock-a", "mock-b"]) command(["plugin", "login", "colab-cli"], `${id}\n`);
   const inventory = JSON.parse(command(["plugin", "list", "--json"]));
   const provider = inventory.providers.find((candidate) => candidate.id === "colab-cli");
@@ -103,6 +144,7 @@ try {
   const response = JSON.parse(command(["tool", "magpie-colab-cli-plugin_status", "--refresh", "true", "--json"]));
   assert.equal(response.isError, false);
   const status = JSON.parse(response.content.find((item) => item.type === "text").text);
+  assert.equal(status.routing, options.routing ?? "sticky");
   assert.equal(status.totalKnownComputeUnits, 50);
   assert.equal(status.availableComputeUnits, 50);
   assert.equal(status.unknownAccounts, 0);
@@ -115,6 +157,7 @@ try {
   assert.deepEqual(cached.accounts.map((account) => account.checkedAt), status.accounts.map((account) => account.checkedAt));
   console.log("PASS: gateway refreshed status = 50 CU, two healthy profiles; cached status preserves probe timestamps");
   console.log("PASS: isolated Magpie local install, two profile registrations, tools, per-account CU reporting and gateway status invocation; fake CLI only");
+  if (wslRoot) console.log("PASS: installed Windows Magpie -> wsl.exe -> Linux fake CLI; isolated Linux profiles and highest-cu status");
 } finally {
   if (gateway && gateway.exitCode === null) {
     await new Promise((resolve) => {
@@ -122,5 +165,14 @@ try {
       gateway.kill();
     });
   }
-  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  try {
+    if (wslRoot && /^\/tmp\/magpie-colab-wsl-host-[a-zA-Z0-9_-]+$/.test(wslRoot)) {
+      await linux(["/usr/bin/python3", "-c",
+        'import shutil,sys; p=sys.argv[1]; assert p.startswith("/tmp/magpie-colab-wsl-host-"); shutil.rmtree(p)',
+        wslRoot,
+      ]);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
 }

@@ -1,14 +1,14 @@
 # 正式版安装、插件发现与多账号验收
 
-核查日期：2026-11-23。Windows 兼容修复 commit：`4007a39`。本机 Magpie：`0.1.4682`；提交后 `npm test` 为 83/83 通过。
+核查日期：2026-11-23。Windows 兼容修复 commit：`4007a39`。本机 Magpie：`0.1.4682`。该 commit 的基线为 83/83；本次增加 Windows → WSL 桥接、OAuth2 profile 与 CU 选择策略，最新结果见 [VALIDATION.md](VALIDATION.md)。
 
 ## 先区分两层兼容性
 
 Windows 原生 Magpie 已完成本地安装、工具注册、两个合成账号 CU 上报、临时 gateway 状态查询和本地 mock 子进程验证。
 
-但 Google 官方 Colab CLI 的当前 README 和本项目固定的源码版本都明确只支持 Linux/macOS，尚不支持 Windows。因此，Windows 插件宿主通过测试不等于真实 Colab CLI 已获得 Windows 支持。不能直接承诺“Windows 安装插件后即可登录真实账号并运行”。
+Google 官方 Colab CLI 运行在 Linux/macOS。WSL Ubuntu 中的 `0.7.4` 入口通常位于 `~/.local/bin/colab`；Windows Magpie 通过本插件的 `wsl` 模式调用它。无需在 WSL 安装第二份 Magpie，也不依赖其他外部 Colab MCP。
 
-真实多账号流程应在 Linux/macOS，或 WSL 中的 **Linux Magpie + Linux Colab CLI** 内进行；WSL 路径尚未在此次任务中运行验收。当前插件没有 Windows 到 WSL 的命令、路径和环境转换桥；不能将 `colabExecutable` 简单设为 `wsl.exe`，也不能把 Windows profile 路径当作 Linux profile 使用。
+真实 `wsl.exe` 已用临时 Linux fake CLI 验证目录隔离、CU 查询、最高余额选择、零余额跳过与 429 切换。Google 登录、真实账号余额和远端计算没有在本次开发中执行。不要将 `colabExecutable` 简单设为 `wsl.exe`，也不要把 Windows profile 路径写进 WSL 配置。
 
 ## 一、Plugins 搜索框实际搜索什么
 
@@ -56,139 +56,162 @@ GitHub 非官方目录在此版本优先读取 `usemagpie.ai/api/plugins/tagged`
 用户在正常 PowerShell 中自行执行的一步命令：
 
 ```powershell
-magpie plugin add "D:\Code\magpie-colab-cli-plugin"
+magpie plugin add "C:\path\to\magpie-colab-cli-plugin"
 ```
 
 UI 路径为 **Plugins → Add a plugin → 输入上述绝对目录或选择插件文件夹 → 安装**。搜索框里搜不到不影响这个入口。目录按原位置加载，应保留仓库和 `src`，不要只复制 `index.mjs`。
 
 安装后在 **Plugins → Installed → Colab CLI Accounts → Options** 配置账号列表。也可使用 `magpie plugin options <同一绝对路径> <JSON>`；Windows PowerShell 5.1 的原生命令 JSON 引号处理较易出错，优先使用 UI 的 Options 编辑器或 Node `spawnSync` 参数数组。
 
-原生 Windows 配置的目录写作 `C:\\ColabProfiles\\research-a` 这样的 JSON 路径。保持 `allowExecution: false`。配置保存后若运行中的宿主尚未重新加载，在 Installed 中关闭再开启这个插件。它是计算工具插件，模型列表为空，不会出现可选 Colab 聊天模型。
+原生 Windows mock 配置的目录使用 `C:\\ColabProfiles\\research-a` 这样的 JSON 路径。真实 WSL CLI 请使用下一节的 `wsl` 配置与 Linux 路径。保持 `allowExecution: false`。保存后若运行中的宿主尚未重新加载，在 Installed 中关闭再开启这个插件。它是计算工具插件，模型列表为空，不会出现可选 Colab 聊天模型。
 
 本任务仅提供上述正式安装操作，未替用户执行该命令、修改正式 options 或重启正式宿主。
 
 原生 Windows 可无 Google 凭据复现已完成的验收：
 
 ```powershell
-Set-Location "D:\Code\magpie-colab-cli-plugin"
+Set-Location "C:\path\to\magpie-colab-cli-plugin"
 npm run test:magpie
 node --test --test-name-pattern="full plugin flow" test/plugin.test.mjs
 ```
 
 第一条测试脚本使用真实本机 Magpie 和 fake Colab，隔离配置并验证双账号各 25 CU、gateway 总计 50 CU。第二条运行完整插件 hook/假子进程测试：`mock-empty` 为零 CU、`mock-quota` 在执行时返回 429、`mock-healthy` 成功；断言尝试列表为 `["mock-quota","mock-healthy"]`，最后账号为 `mock-healthy`。后者验证插件切换逻辑，不冒充真实 Google 429，也不修改正式插件配置。
 
-## 四、真实 Google 多账号：受支持平台的操作指引
+## 四、Windows 正式版 → WSL：录入多个账号并开启 CU 路由
 
-以下是供用户在 Linux/macOS shell 中执行的步骤；Windows 用户可在安装了 Linux Magpie、Node 和官方 Colab CLI 的 WSL 中参考。不要调用 Windows 的 Magpie 二进制，也不要把私有账号目录放在 `/mnt/c`、`/mnt/d` 等 Windows 挂载盘。此次没有执行 Google 登录、查询或计算。
+下面的登录步骤供用户自行执行，会访问 Google；本次开发没有运行它们。现有普通 HOME 下的 `~/.config/colab-cli/token.json` 保持原样，不复制、不覆盖，也不在账号间切换共享文件。所有新 profile 使用新目录。
 
-### 1. 建立独立验收用 Magpie 配置
+### 1. 在正式版插件 Options 填入 WSL 配置
 
-先确认 `command -v magpie`、`command -v colab`、`command -v gcloud` 和 `node --version` 对应当前系统的实际安装；Colab CLI 版本和输出格式须与项目调研契约核对。
+可直接参考 [examples/options.wsl.json](../examples/options.wsl.json)。本机示例如下；其他机器应替换发行版、用户、CLI 路径和 profilesRoot：
 
-下面以 WSL 的仓库挂载路径为例；普通 Linux/macOS 改成源码所在路径：
-
-```sh
-repo=/mnt/d/Code/magpie-colab-cli-plugin
-colab_test_home="$HOME/.local/share/magpie-colab-acceptance"
-install -d -m 700 "$colab_test_home"
-m() {
-  env -i PATH="$PATH" HOME="$colab_test_home" \
-    XDG_CONFIG_HOME="$colab_test_home/.config" \
-    XDG_CACHE_HOME="$colab_test_home/.cache" \
-    XDG_DATA_HOME="$colab_test_home/.local/share" \
-    MAGPIE_ADDR=127.0.0.1:3499 magpie "$@"
+```json
+{
+  "wsl": {
+    "distribution": "Ubuntu",
+    "user": "your-wsl-user",
+    "executable": "/home/your-wsl-user/.local/bin/colab",
+    "profilesRoot": "/home/your-wsl-user/.local/share/magpie-colab/accounts"
+  },
+  "colabAuth": "oauth2",
+  "routing": "highest-cu",
+  "allowExecution": false,
+  "accounts": [
+    { "id": "research-a" },
+    { "id": "research-b" },
+    { "id": "research-c" }
+  ],
+  "minComputeUnits": 1,
+  "probeTimeoutMs": 15000,
+  "pollConcurrency": 2
 }
-m plugin add "$repo"
 ```
 
-先确认 `3499` 空闲；已占用则修改上面 wrapper 的端口，不停止原有进程。在后续每个终端中保持相同的 `colab_test_home`、`repo` 和 `m` 定义。
+`wsl.user` 可省略，届时使用该发行版默认用户；显式填写可避免更改默认用户后读错 profile。`home` 可省略，自动取 `profilesRoot/<id>`；若手动填写，必须是该根目录下的 Linux 绝对路径，账号之间不得相同或嵌套。不接受 `/mnt` 挂载盘、Windows 路径、符号链接目录、非私有权限或 profile 包含实际 WSL HOME 的情况。配置 `wsl` 后不要再填写 `colabExecutable`。
 
-生成只含目录、可执行文件和开关的 options：
+插件用 `wsl.exe --distribution ... --user ... --exec` 调度，设置独立 HOME、XDG、gcloud 目录与 `--config <profile>/.config/colab-cli/sessions.json`。0.7.4 未提供 `COLAB_CLI_*` 存储覆盖变量，不能靠虚构这些变量隔离。目录准备使用固定脚本和独立参数，CLI 的命令与代码不会拼进 shell。
 
-```sh
-options_file="$colab_test_home/options.json"
-node --input-type=module - "$colab_test_home" "$(command -v colab)" > "$options_file" <<'JS'
-import { join } from "node:path";
-const [root, executable] = process.argv.slice(2);
-console.log(JSON.stringify({
-  colabExecutable: executable,
-  allowExecution: false,
-  accounts: ["research-a", "research-b"].map((id) => ({
-    id, home: join(root, "profiles", id),
-  })),
-}, null, 2));
-JS
-m plugin options "$repo" "$(cat "$options_file")"
+### 2. 用户在 WSL 为各 profile 分别登录
+
+在 PowerShell 打开指定用户的 WSL：
+
+```powershell
+wsl.exe -d Ubuntu -u your-wsl-user
 ```
 
-### 2. 每个 profile 分别登录 ADC，再注册别名
-
-在同一个 shell 中执行，每轮在 Google 页面手动选择不同的 Google 账号：
+然后在这个 WSL shell 定义隔离调用函数。`id` 必须是上面三个 profile 名称之一：
 
 ```sh
-for id in research-a research-b; do
-  profile_home="$colab_test_home/profiles/$id"
-  install -d -m 700 "$profile_home" "$profile_home/.config" "$profile_home/.config/gcloud"
-  env -i PATH="$PATH" HOME="$profile_home" \
+profiles_root=/home/your-wsl-user/.local/share/magpie-colab/accounts
+colab_bin=/home/your-wsl-user/.local/bin/colab
+profile_colab() {
+  case "$1" in research-a|research-b|research-c) ;; *) return 1 ;; esac
+  profile_home="$profiles_root/$1"
+  shift
+  (umask 077; mkdir -p -- "$profile_home/.config/colab-cli" \
+    "$profile_home/.config/gcloud" "$profile_home/.config/gcloud-runtime" \
+    "$profile_home/.cache" "$profile_home/.local/share")
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$profile_home" \
+    XDG_CONFIG_HOME="$profile_home/.config" \
+    XDG_CACHE_HOME="$profile_home/.cache" \
+    XDG_DATA_HOME="$profile_home/.local/share" \
+    CLOUDSDK_CONFIG="$profile_home/.config/gcloud-runtime" \
+    GOOGLE_APPLICATION_CREDENTIALS="$profile_home/.config/gcloud/application_default_credentials.json" \
+    LANG=C.UTF-8 LC_ALL=C.UTF-8 NO_COLOR=1 TERM=dumb \
+    "$colab_bin" --auth oauth2 \
+    --config "$profile_home/.config/colab-cli/sessions.json" "$@"
+}
+profile_colab research-a usage
+profile_colab research-b usage
+profile_colab research-c usage
+```
+
+每次由用户自行打开官方 CLI 输出的 Google 授权地址，在 Google 页面选择对应账号，并把授权码只输入当前 CLI。首次 `usage` 完成 OAuth2 登录和余额查询，不创建计算实例；后续由官方 CLI 自动刷新该 profile 的登录。不要把授权码、Token 或凭证内容发给助手、放入 options 或提交 Git。若目录已存在，先确认它是新 profile 的专用目录；本示例不会修正已有目录权限，插件遇到权限不安全会拒绝使用。
+
+**需要独立 ADC 时**：将 Options 的 `colabAuth` 改为 `"adc"`，在 WSL 对每个 profile 使用独立 `CLOUDSDK_CONFIG` 执行下列用户操作；要求另行安装 Linux `gcloud`，`gcloud_bin` 应是实际绝对路径：
+
+```sh
+gcloud_bin=$(command -v gcloud)
+for id in research-a research-b research-c; do
+  profile_home="$profiles_root/$id"
+  (umask 077; mkdir -p -- "$profile_home/.config/gcloud")
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$profile_home" \
     XDG_CONFIG_HOME="$profile_home/.config" \
     CLOUDSDK_CONFIG="$profile_home/.config/gcloud" \
-    gcloud auth application-default login \
+    "$gcloud_bin" auth application-default login \
       --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
 done
-m plugin login colab-cli
-m plugin login colab-cli
 ```
 
-两个 `plugin login` 提示分别输入 `research-a`、`research-b`。这只注册 profile 名称，不代替 Google 登录。不要打开、复制或粘贴 ADC 内容，也不要用 `print-access-token` 验证身份；由用户核对 Google 登录页面所选账号。
+ADC 运行时显式凭证路径与 `.config/gcloud-runtime` 分离，防止凭证缺失后回退到机器级凭证。OAuth2 与 ADC 是二选一的认证策略；只改变 `colabAuth` 不会转换已有凭证。
 
-Google 登录由 gcloud 写入该 profile 的私有位置；本插件执行时使用显式 ADC 路径，并将运行期 `CLOUDSDK_CONFIG` 指向另一目录，避免缺失凭据时意外发现其他机器凭据。
+### 3. 在 Windows Magpie 注册别名并查看所有账号 CU
 
-### 3. 检测各账号 CU
+返回 PowerShell，先确保正式版插件已保存上述 Options 并完成重载。逐次注册不含秘密的 profile ID：
 
-```sh
-m quota colab-cli --json
+```powershell
+magpie plugin login colab-cli
+# 输入 research-a
+magpie plugin login colab-cli
+# 输入 research-b
+magpie plugin login colab-cli
+# 输入 research-c
+magpie quota colab-cli --json
+magpie tool magpie-colab-cli-plugin_status --refresh true --json
 ```
 
-检查每个 profile 的 `windows[].balance`、`unit: "CU"` 和 `display`。未知或认证失败不得当作零余额或可用额度。账号发现不能设为关闭；`MAGPIE_NO_ACCOUNTS=1` 会同时隐藏插件账号额度。
+`plugin login` 只注册名称，不登录 Google。工具会路由 Options 中的所有 profile；注册别名用于 Magpie 用量卡片。账号发现不能关闭，`MAGPIE_NO_ACCOUNTS=1` 会隐藏用量卡片。`status` 的 `accounts[].id/balance/status` 可检查每个账号；用量卡片读取 `windows[].balance`、`unit: "CU"` 与 `display`。状态工具 JSON 可能封装在 MCP `content[].text` 内。
 
-在一个终端运行独立验收 gateway：
+`routing: "highest-cu"` 优先选取新鲜余额最高且未冷却、余额大于 `minComputeUnits` 的账号；余额相同时轮换。执行成功会使该账号余量缓存失效，下次重新查询。其他账号读数受 `pollIntervalMs` 缓存时长限制；设为 `0` 可每次查询所有非冷却账号，代价是更多 usage 请求。`round-robin` 在合格账号中轮询，`sticky` 保留上次成功账号。它们属于本插件计算工具路由，不会改 Magpie 的聊天模型路由。
 
-```sh
-m serve
+`availableComputeUnits` 仅计新鲜、健康且超过保留阈值的余额。`totalKnownComputeUnits` 还包含冷却/过期记录。未知余额不当成可用余额。真实 Google 查询可能仍受账号权限影响；WSL 桥接不会消除服务端 403。
+
+### 4. 验证均衡、零 CU 和 429，之后再开启真实执行
+
+无需 Google 的可复现验收（PowerShell）：
+
+```powershell
+Set-Location "C:\path\to\magpie-colab-cli-plugin"
+$env:MAGPIE_TEST_WSL = "Ubuntu"
+npm test
+npm run check
+npm run test:magpie
 ```
 
-另一个具有相同 wrapper 的终端：
+`npm test` 的 WSL 用例使用临时 Linux fake CLI：`empty=0 CU` 被跳过，`quota=90 CU` 优先但返回 429，然后切换到 `healthy=50 CU`，断言 `attempts: ["quota","healthy"]`，并验证 stdin、工作目录、权限及符号链接拒绝。路由单元测试另覆盖余额改变后的重新选择、余额并列轮换与三种策略。`test:magpie` 使用本机正式版二进制，在临时 Windows 配置中安装插件、注册两个合成 profile，并通过实际 `wsl.exe` 查询临时 Linux fake CLI；结束后只清理这些测试目录及 gateway。
 
-```sh
-m tool magpie-colab-cli-plugin_status --refresh true --json
-m tool magpie-colab-cli-plugin_status --json
+上述环境变量仅影响测试，不改变正式版 Magpie 配置。不设置它时真实 WSL 集成用例会跳过。不要为了验收而耗尽真实 CU 或主动制造 Google 429。
+
+需要真实任务时，用户先在每个隔离 profile 中准备好**相同本地会话名称**的已有运行时；所有 session 管理命令均使用该 profile 的 HOME 和同一个 `--config`，OAuth2 用户可复用 `profile_colab <id> <command>`。插件不会创建运行时、合并账号 CU、迁移文件或内存。用户批准使用既有会话后，将 `allowExecution` 改成 `true`，重载插件，再提交幂等轻量代码：
+
+```powershell
+magpie tool magpie-colab-cli-plugin_execute --session prepared-session --code "print(1 + 1)" --replaySafe true --json
+magpie tool magpie-colab-cli-plugin_status --json
 ```
 
-查看 `accounts[].id/balance/status`、`availableComputeUnits`、`unknownAccounts`。`totalKnownComputeUnits` 包含过期/冷却记录，不能视为全部可用余额。状态工具的 JSON 可能封装在 MCP `content[].text` 中，里面才是上述 snapshot。
+预检时零 CU、未知余额或冷却账号不会收到代码。提交后遇到 429/配额不足、认证或临时错误，只有 `replaySafe: true` 才尝试下个合格账号；否则停止以避免重复执行。冷却受 `Retry-After` 与上限约束，强制刷新不绕过冷却，恢复后重新参与所选路由。普通 Python 错误和本机安装错误不自动重放。
 
-### 4. 验证耗尽跳过与 429 后切换
-
-先运行前面的无凭据 mock 测试，确认确定性的零余额和 429 分支。不要为了验收耗尽真实 CU 或主动制造远端 429。
-
-真实账号验证只在用户已分别准备好同名 `prepared-session` 的情况下进行；每个 profile 的 session 元数据须由官方 CLI 在自己的 `--config` 路径下管理。当前插件不会创建会话，也不会把账号 A 的运行时、文件或内存迁移给账号 B。
-
-用户决定使用已有会话后，将非秘密 `options.json` 的 `allowExecution` 改为 `true`，重新运行 `m plugin options "$repo" "$(cat "$options_file")"`；若当前验收 gateway 未重载，仅停止并重启这个测试 gateway。然后提交幂等的轻量代码：
-
-```sh
-m tool magpie-colab-cli-plugin_execute \
-  --session prepared-session --code 'print(1 + 1)' --replaySafe true --json
-m tool magpie-colab-cli-plugin_status --json
-```
-
-预期判据：
-
-- A 在预检时 CU 为零或不高于 `minComputeUnits`：跳过 A，只向健康 B 提交。`attempts` 不包含未提交代码的 A。
-- A 在提交后返回可分类的 429：A 进入 `quota` 冷却，允许幂等重放时尝试 B。执行结果应有 `accountId: "research-b"`、`attempts: ["research-a","research-b"]`，同一 gateway 的状态中有 A 的冷却和切换事件。
-- 不设置 `replaySafe: true` 时，提交后错误会停止，不自动重放。未知余额、安装错误、普通 Python 错误及所有账号不可用都有不同处理，不能一概宣称已故障切换。
-- 冷却期内即使强制刷新也不提前重试；到期后成功探测才恢复。成功后的选择具有粘性，不会每次随机轮换。
-- 状态在单个插件宿主内存中，重启会重置。`magpie quota` 的新 CLI 宿主不共享运行中 gateway 的冷却和事件，应通过同一 gateway 的 `status` 工具验收。
-
-本次交付未执行上述真实账号步骤。Windows 正式 GUI 直接调用 WSL/Linux 计算仍需要另行设计和验证桥接方案。
+冷却和事件在单个宿主进程内存中，重启会重置。`magpie quota` 的新 CLI 宿主不共享 gateway 状态，验收切换应读取同一 gateway 的 `status`。取消或超时不证明远端代码未运行；Linux `timeout` 只约束本地 CLI 进程，不能承诺取消远端计算。
 
 ## 核查依据
 

@@ -1,5 +1,7 @@
 {
   "colabExecutable": "colab",
+  "colabAuth": "adc",
+  "routing": "sticky",
   "allowExecution": false,
   "accounts": [
     { "id": "research-a", "home": "/srv/magpie-colab/accounts/research-a" },

@@ -1,7 +1,7 @@
 {
   "name": "magpie-colab-cli-plugin",
-  "version": "0.1.0",
-  "description": "Magpie tools for isolated Colab CLI accounts, compute-unit monitoring and failover",
+  "version": "0.2.0",
+  "description": "Magpie tools and multi-account console for isolated Google Colab CLI accounts, CU monitoring, keepalive, GPU sniper, and failover",
   "type": "module",
   "main": "./index.mjs",
   "exports": {
@@ -9,10 +9,14 @@
   },
   "files": [
     "index.mjs",
+    "bin/",
     "src/",
+    "ui/",
     "assets/",
     "examples/",
     "docs/",
+    "LICENSE",
+    "NOTICE",
     "README.md",
     "README.zh-CN.md"
   ],
@@ -20,10 +24,12 @@
     "node": ">=22"
   },
   "scripts": {
+    "console": "node bin/colab-console.mjs",
+    "mcp": "node bin/colab-mcp.mjs",
     "test": "node --test test/*.test.mjs",
     "test:magpie": "node scripts/magpie-smoke.mjs",
     "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs",
-    "check": "node --check index.mjs && node --check src/config.mjs && node --check src/colab.mjs && node --check src/router.mjs"
+    "check": "node --check index.mjs && node --check src/config.mjs && node --check src/colab.mjs && node --check src/wsl.mjs && node --check src/router.mjs && node --check src/console/token-store.mjs && node --check src/console/colab-api.mjs && node --check src/console/manager.mjs && node --check src/console/server.mjs && node --check src/console/mcp-server.mjs && node --check src/console/proxy.mjs && node --check src/console/proxy-detect.mjs && node --check bin/colab-console.mjs && node --check bin/colab-mcp.mjs && node --check ui/magpie-bootstrap.js"
   },
   "keywords": [
     "magpie-plugin",
@@ -34,12 +40,32 @@
     "multi-account"
   ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lele183/magpie-colab-cli-plugin.git"
+  },
+  "homepage": "https://github.com/lele183/magpie-colab-cli-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/lele183/magpie-colab-cli-plugin/issues"
+  },
   "magpie": {
     "name": "Colab CLI Accounts",
+    "icon": "https://raw.githubusercontent.com/lele183/magpie-colab-cli-plugin/main/assets/icon.svg",
     "summary": {
-      "en": "Isolated Colab CLI accounts, compute-unit monitoring, cooldown and task failover.",
-      "zh": "隔离 Colab CLI 账号，汇聚计算单元余量，支持冷却与任务故障切换。"
+      "en": "Isolated Colab CLI accounts, multi-account console, compute-unit monitoring, WebSocket keepalive, GPU sniper, and task failover.",
+      "zh": "隔离 Colab CLI 多账号控制台：多账号 CU 总览、实时 RAM/VRAM 监控、4 分钟双态保活、自动抢卡与故障切换。"
     },
-    "maxConcurrency": 1
+    "maxConcurrency": 1,
+    "page": {
+      "file": "ui/magpie-bootstrap.html",
+      "title": "Colab Console",
+      "titles": {
+        "zh": "Colab 多账号控制台"
+      },
+      "service": {
+        "port": 17865,
+        "option": "consolePort"
+      }
+    }
   }
 }

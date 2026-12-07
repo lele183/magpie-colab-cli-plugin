@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeOptions } from "../src/config.mjs";
-import { ColabError } from "../src/colab.mjs";
+import { classifyFailure, ColabError } from "../src/colab.mjs";
 import { AccountRouter } from "../src/router.mjs";
 
 function fixture(options = {}) {
@@ -136,6 +136,206 @@ test("successful routing remains sticky across calls", async () => {
   assert.equal((await context.router.execute(job)).accountId, "b");
   assert.equal(context.router.snapshot().accounts[0].status, "healthy");
 });
+
+test("routing defaults to sticky and is exposed in snapshots and selection events", async () => {
+  const context = fixture();
+  assert.equal(context.router.snapshot().routing, "sticky");
+  assert.equal((await context.router.execute(job)).accountId, "a");
+  const selected = context.router.snapshot().events.find((event) => event.type === "selected");
+  assert.equal(selected.routing, "sticky");
+  assert.equal(selected.balance, 10);
+});
+
+test("explicit sticky routing keeps the successful account despite higher balances", async () => {
+  const context = fixture({ routing: "sticky" });
+  assert.equal((await context.router.execute(job)).accountId, "a");
+  context.balances.c = 100;
+  await context.router.refresh({ force: true });
+  assert.equal((await context.router.execute(job)).accountId, "a");
+});
+
+test("highest-cu tries eligible accounts in descending fresh balance order", async () => {
+  const context = fixture({ routing: "highest-cu" });
+  context.executeErrors.c = new ColabError("quota");
+  context.executeErrors.b = new ColabError("transient");
+  const result = await context.router.execute(job);
+  assert.equal(result.accountId, "a");
+  assert.deepEqual(result.attempts, ["c", "b", "a"]);
+  const snapshot = context.router.snapshot();
+  assert.equal(snapshot.routing, "highest-cu");
+  assert.deepEqual(snapshot.events.filter((event) => event.type === "attempt").map((event) => ({
+    accountId: event.accountId, routing: event.routing, balance: event.balance,
+  })), [
+    { accountId: "c", routing: "highest-cu", balance: 30 },
+    { accountId: "b", routing: "highest-cu", balance: 20 },
+    { accountId: "a", routing: "highest-cu", balance: 10 },
+  ]);
+});
+
+test("highest-cu rechecks the invalidated successful balance before selecting again", async () => {
+  const context = fixture({ routing: "highest-cu" });
+  assert.equal((await context.router.execute(job)).accountId, "c");
+  context.balances.c = 5;
+  assert.equal((await context.router.execute(job)).accountId, "b");
+  assert.deepEqual(context.calls.usage, ["a", "b", "c", "c"]);
+  assert.equal(context.router.snapshot().accounts[2].balance, 5);
+});
+
+test("highest-cu uses refreshed balances when the cached readings expire", async () => {
+  const context = fixture({ routing: "highest-cu" });
+  await context.router.refresh();
+  context.balances.a = 100;
+  context.balances.c = 0;
+  context.advance(30_000);
+  assert.equal((await context.router.execute(job)).accountId, "a");
+  assert.equal(context.calls.usage.length, 6);
+  assert.deepEqual(context.calls.execute, ["a"]);
+});
+
+test("highest-cu ties use configured order initially and rotate after the last success", async () => {
+  const context = fixture({ routing: "highest-cu" });
+  Object.assign(context.balances, { a: 20, b: 20, c: 20 });
+  const selected = [];
+  for (let index = 0; index < 7; index += 1) {
+    selected.push((await context.router.execute(job)).accountId);
+  }
+  assert.deepEqual(selected, ["a", "b", "c", "a", "b", "c", "a"]);
+});
+
+test("highest-cu tie rotation stays within the highest balance group", async () => {
+  const context = fixture({ routing: "highest-cu" });
+  Object.assign(context.balances, { a: 30, b: 5, c: 30 });
+  const selected = [];
+  for (let index = 0; index < 4; index += 1) {
+    selected.push((await context.router.execute(job)).accountId);
+  }
+  assert.deepEqual(selected, ["a", "c", "a", "c"]);
+});
+
+test("round-robin rotates after each successful account and wraps to configured order", async () => {
+  const context = fixture({ routing: "round-robin" });
+  const selected = [];
+  for (let index = 0; index < 7; index += 1) {
+    selected.push((await context.router.execute(job)).accountId);
+  }
+  assert.deepEqual(selected, ["a", "b", "c", "a", "b", "c", "a"]);
+  assert.deepEqual(context.calls.usage, ["a", "b", "c", "a", "b", "c", "a", "b", "c"]);
+  assert.equal(context.router.snapshot().routing, "round-robin");
+});
+
+test("round-robin resumes after the successful failover account", async () => {
+  const context = fixture({ routing: "round-robin" });
+  context.executeErrors.a = classifyFailure("HTTP 429\nRetry-After: 1");
+  const first = await context.router.execute(job);
+  assert.equal(first.accountId, "b");
+  assert.deepEqual(first.attempts, ["a", "b"]);
+  assert.equal((await context.router.execute(job)).accountId, "c");
+  assert.equal((await context.router.execute(job)).accountId, "b");
+});
+
+test("unsuccessful round-robin dispatch does not advance the successful-account cursor", async () => {
+  const context = fixture({ routing: "round-robin" });
+  await context.router.execute(job);
+  context.executeErrors.b = new ColabError("quota");
+  await assert.rejects(context.router.execute({ ...job, replaySafe: false }), /replaySafe/);
+  assert.equal(context.router.snapshot().currentAccount, "a");
+  context.advance(201);
+  delete context.executeErrors.b;
+  assert.equal((await context.router.execute(job)).accountId, "b");
+});
+
+for (const routing of ["sticky", "highest-cu", "round-robin"]) {
+  test(`${routing} skips zero, unknown, cooling and reserve balances before dispatch`, async () => {
+    const context = fixture({
+      routing, minComputeUnits: 10,
+      accounts: ["a", "b", "c", "d", "e"].map((id) => ({ id, home: `/mock/${id}` })),
+    });
+    Object.assign(context.balances, { a: 0, b: undefined, c: 1000, d: 10, e: 11 });
+    context.router.fail(context.router.states.get("c"), new ColabError("auth"));
+    const result = await context.router.execute(job);
+    assert.equal(result.accountId, "e");
+    assert.deepEqual(result.attempts, ["e"]);
+    assert.deepEqual(context.calls.execute, ["e"]);
+    assert.equal(context.calls.usage.includes("c"), false);
+    const snapshot = context.router.snapshot();
+    assert.equal(snapshot.accounts[1].balance, null);
+    assert.equal(snapshot.accounts[1].failureKind, "parse");
+    assert.equal(snapshot.accounts[3].failureKind, "quota");
+  });
+
+  test(`${routing} fails over on 429 and respects Retry-After cooldown`, async () => {
+    const context = fixture({ routing });
+    const first = routing === "highest-cu" ? "c" : "a";
+    const next = "b";
+    context.executeErrors[first] = classifyFailure("HTTP 429\nRetry-After: 1");
+    const result = await context.router.execute(job);
+    assert.deepEqual(result.attempts, [first, next]);
+    const failed = context.router.snapshot().accounts.find((account) => account.id === first);
+    assert.equal(failed.failureKind, "quota");
+    assert.equal(failed.cooldownUntil, 11_000);
+    await context.router.execute(job);
+    assert.equal(context.calls.execute.filter((id) => id === first).length, 1);
+    assert.equal(context.calls.usage.filter((id) => id === first).length, 1);
+  });
+
+  test(`${routing} requires replaySafe=true after a dispatched failure`, async () => {
+    for (const replaySafe of [undefined, false]) {
+      const context = fixture({ routing });
+      const first = routing === "highest-cu" ? "c" : "a";
+      context.executeErrors[first] = classifyFailure("HTTP 429\nsynthetic-private-value");
+      await assert.rejects(context.router.execute({ ...job, replaySafe }), /replaySafe=true/);
+      assert.deepEqual(context.calls.execute, [first]);
+      assert.equal(JSON.stringify(context.router.snapshot()).includes("synthetic-private-value"), false);
+    }
+  });
+
+  test(`${routing} exhausts each candidate once and returns sanitized unavailability`, async () => {
+    const context = fixture({ routing });
+    for (const id of ["a", "b", "c"]) context.executeErrors[id] = new ColabError("quota");
+    const result = await context.router.execute(job);
+    assert.deepEqual(result.attempts, routing === "highest-cu" ? ["c", "b", "a"] : ["a", "b", "c"]);
+    assert.match(result.error, /No healthy/);
+    assert.equal(result.state.routing, routing);
+    assert.deepEqual((await context.router.execute(job)).attempts, []);
+    assert.equal(context.calls.execute.length, 3);
+  });
+
+  test(`${routing} rechecks freshness before each failover dispatch`, async () => {
+    const context = fixture({ routing, pollIntervalMs: 10 });
+    context.cli.execute = async (account) => {
+      context.calls.execute.push(account.id);
+      context.advance(10);
+      throw new ColabError("quota");
+    };
+    const result = await context.router.execute(job);
+    assert.deepEqual(result.attempts, [routing === "highest-cu" ? "c" : "a"]);
+    assert.match(result.error, /No healthy/);
+  });
+}
+
+for (const routing of ["highest-cu", "round-robin"]) {
+  test(`${routing} serializes selection and probes the last success before queued dispatch`, async () => {
+    const context = fixture({ routing });
+    let running = 0;
+    let maximum = 0;
+    context.cli.execute = async (account) => {
+      context.calls.execute.push(account.id);
+      running += 1;
+      maximum = Math.max(maximum, running);
+      await new Promise((resolve) => setImmediate(resolve));
+      context.balances[account.id] = 0;
+      running -= 1;
+      return { output: "done" };
+    };
+    const results = await Promise.all([
+      context.router.execute(job), context.router.execute(job), context.router.execute(job),
+    ]);
+    const expected = routing === "highest-cu" ? ["c", "b", "a"] : ["a", "b", "c"];
+    assert.deepEqual(results.map((result) => result.accountId), expected);
+    assert.equal(maximum, 1);
+    assert.deepEqual(context.calls.usage, ["a", "b", "c", ...expected.slice(0, 2)]);
+  });
+}
 
 test("cooldown expiry triggers a new probe and allows account recovery", async () => {
   const context = fixture();

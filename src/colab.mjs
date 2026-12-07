@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { overlaps } from "./config.mjs";
+import { prepareWslProfile, wslInvocation } from "./wsl.mjs";
 
 const messages = {
   auth: "Colab account authentication is unavailable; authenticate this isolated profile again",
@@ -185,25 +186,45 @@ export function runProcess(executable, args, { env, cwd, stdin = "", signal, tim
 }
 
 export class ColabCli {
-  constructor(config, { run = runProcess, prepare = prepareProfile } = {}) {
+  constructor(config, { run = runProcess, prepare } = {}) {
     this.config = config;
     this.run = run;
-    this.prepare = prepare;
+    this.prepare = prepare ?? (config.wsl
+      ? (account, context) => prepareWslProfile(account, config, run, context)
+      : prepareProfile);
   }
 
   async invoke(account, command, { code, signal, timeoutMs }) {
     signal?.throwIfAborted();
     try {
-      await this.prepare(account);
-    } catch {
+      await this.prepare(account, { signal, timeoutMs });
+      if (!this.config.wsl && this.config.colabAuth === "oauth2") {
+        const credential = await lstat(join(account.home, ".config", "colab-cli", "token.json"))
+          .catch((error) => {
+            if (error.code === "ENOENT") throw new ColabError("auth");
+            throw error;
+          });
+        if (!credential.isFile() || credential.isSymbolicLink()) throw new ColabError("local");
+      }
+    } catch (error) {
+      if (signal?.aborted || error.kind === "aborted") throw new ColabError("aborted");
+      if (error.kind === "auth") throw error;
       throw new ColabError("local");
     }
     signal?.throwIfAborted();
-    return this.run(this.config.colabExecutable, [
-      "--auth", "adc",
-      "--config", join(account.home, ".config", "colab-cli", "sessions.json"),
+    const paths = this.config.wsl ? posix : { join };
+    const args = [
+      "--auth", this.config.colabAuth,
+      "--config", paths.join(account.home, ".config", "colab-cli", "sessions.json"),
       ...command,
-    ], {
+    ];
+    if (this.config.wsl) {
+      const invocation = wslInvocation(account, this.config, args, timeoutMs);
+      return this.run(invocation.executable, invocation.args, {
+        env: invocation.env, stdin: code, signal, timeoutMs,
+      });
+    }
+    return this.run(this.config.colabExecutable, args, {
       env: accountEnvironment(account),
       cwd: account.home,
       stdin: code,
